@@ -1,68 +1,17 @@
-// Import dependencies
+// Import Express.js
 const express = require('express');
-const crypto = require('crypto');
 
 // Create an Express app
 const app = express();
 
-// Parse JSON bodies, and keep the raw body for signature verification
-app.use(
-  express.json({
-    verify: (req, res, buf) => {
-      req.rawBody = buf;
-    },
-  })
-);
+// Middleware to parse JSON bodies
+app.use(express.json());
 
-// Config from environment variables
+// Set port and verify_token
 const port = process.env.PORT || 3000;
-const verifyToken = process.env.VERIFY_TOKEN;          // you choose this string
-const whatsappToken = process.env.WHATSAPP_TOKEN;      // access token from Meta (API Setup page)
-const appSecret = process.env.APP_SECRET;              // optional: Meta app secret, enables signature check
-const graphVersion = process.env.GRAPH_VERSION || 'v23.0';
+const verifyToken = process.env.VERIFY_TOKEN;
 
-// Check that the request really came from Meta (skipped if APP_SECRET isn't set)
-function isValidSignature(req) {
-  if (!appSecret) return true;
-
-  const header = req.get('x-hub-signature-256');
-  if (!header || !req.rawBody) return false;
-
-  const expected =
-    'sha256=' + crypto.createHmac('sha256', appSecret).update(req.rawBody).digest('hex');
-
-  const a = Buffer.from(header);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-// Send a text message back through the WhatsApp Cloud API
-async function sendText(phoneNumberId, to, text) {
-  const url = `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${whatsappToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      messaging_product: 'whatsapp',
-      to,
-      type: 'text',
-      text: { body: text },
-    }),
-  });
-
-  const data = await response.json();
-  if (!response.ok) {
-    console.error('Send failed:', JSON.stringify(data, null, 2));
-  } else {
-    console.log('Reply sent to', to);
-  }
-}
-
-// Route for GET requests (Meta's webhook verification handshake)
+// Route for GET requests
 app.get('/', (req, res) => {
   const { 'hub.mode': mode, 'hub.challenge': challenge, 'hub.verify_token': token } = req.query;
 
@@ -74,42 +23,12 @@ app.get('/', (req, res) => {
   }
 });
 
-// Route for POST requests (incoming messages and status updates)
+// Route for POST requests
 app.post('/', (req, res) => {
-  if (!isValidSignature(req)) {
-    console.warn('Invalid signature, request rejected');
-    return res.status(401).end();
-  }
-
-  // Acknowledge right away so Meta doesn't retry
-  res.status(200).end();
-
   const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
   console.log(`\n\nWebhook received ${timestamp}\n`);
   console.log(JSON.stringify(req.body, null, 2));
-
-  // Process each incoming message
-  const entries = req.body.entry || [];
-  for (const entry of entries) {
-    for (const change of entry.changes || []) {
-      const value = change.value;
-      if (!value || !value.messages) continue; // ignore status updates etc.
-
-      const phoneNumberId = value.metadata && value.metadata.phone_number_id;
-
-      for (const message of value.messages) {
-        const from = message.from;
-        const reply =
-          message.type === 'text'
-            ? `Echo: ${message.text.body}`
-            : `I can only echo text messages for now (you sent: ${message.type}).`;
-
-        sendText(phoneNumberId, from, reply).catch((err) =>
-          console.error('Error sending reply:', err)
-        );
-      }
-    }
-  }
+  res.status(200).end();
 });
 
 // Start the server
